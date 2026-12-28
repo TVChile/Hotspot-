@@ -19,3 +19,4 @@ public class Mirar {
 Start-Sleep 1
 docker run --rm --network cliente --dns 8.8.8.8 mcr.microsoft.com/windows/nanoserver:ltsc2022 curl.exe -s -o NUL -m 40 -w "%{http_code} %{size_download} bytes a %{speed_download} B/s\n" "https://speed.cloudflare.com/__down?bytes=3000000"
 [Mirar]::C.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 25 | Format-Table Value, Key -AutoSize
+exit 0
