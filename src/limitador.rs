@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 
-/// Red que Windows asigna a los clientes de la zona Wi-Fi: 192.168.137.0/24.
+/// Red que Windows asigna a los clientes de la red compartida: 192.168.137.0/24.
 pub const RED: [u8; 3] = [192, 168, 137];
 
 /// Rafaga permitida antes de empezar a frenar.
@@ -14,7 +14,8 @@ const COLA_US: u64 = 600_000;
 struct Dispositivo {
     /// Instante teorico en que queda libre cada sentido (0 = bajada, 1 = subida).
     libre: [u64; 2],
-    bytes: u64,
+    /// Consumo del turno en cada sentido.
+    bytes: [u64; 2],
 }
 
 pub struct Limitador {
@@ -38,7 +39,8 @@ pub enum Decision {
 fn privada(ip: [u8; 4]) -> bool {
     matches!(
         ip,
-        [10, ..] | [172, 16..=31, ..] | [192, 168, ..] | [169, 254, ..]
+        // 26.x es la red de Radmin VPN
+        [10, ..] | [26, ..] | [172, 16..=31, ..] | [192, 168, ..] | [169, 254, ..]
     )
 }
 
@@ -63,18 +65,19 @@ impl Limitador {
         self.tope = if c.megas == 0 { u64::MAX } else { c.megas * 1_000_000 };
     }
 
-    /// Cierra el turno: devuelve (dispositivos, bytes) y pone los contadores a cero.
-    pub fn reiniciar(&mut self) -> (usize, u64) {
+    /// Cierra el turno: devuelve el consumo y pone los contadores a cero.
+    pub fn reiniciar(&mut self) -> (usize, u64, u64) {
         let r = self.consumo();
         for d in &mut self.dispositivos {
-            d.bytes = 0;
+            d.bytes = [0; 2];
         }
         r
     }
 
-    pub fn consumo(&self) -> (usize, u64) {
-        let usados = self.dispositivos.iter().filter(|d| d.bytes > 0);
-        usados.fold((0, 0), |(n, b), d| (n + 1, b + d.bytes))
+    /// (dispositivos, bytes de bajada, bytes de subida) del turno.
+    pub fn consumo(&self) -> (usize, u64, u64) {
+        let usados = self.dispositivos.iter().filter(|d| d.bytes != [0; 2]);
+        usados.fold((0, 0, 0), |(n, b, s), d| (n + 1, b + d.bytes[0], s + d.bytes[1]))
     }
 
     pub fn decidir(&mut self, ahora: u64, paquete: &[u8]) -> Decision {
@@ -96,7 +99,7 @@ impl Limitador {
         }
 
         let d = &mut self.dispositivos[cliente[3] as usize];
-        let velocidad = if d.bytes >= self.tope { self.minima } else { self.por_dispositivo };
+        let velocidad = if d.bytes[0] + d.bytes[1] >= self.tope { self.minima } else { self.por_dispositivo };
         let libre = d.libre[sentido].max(ahora);
         let libre_total = self.libre_total[sentido].max(ahora);
         let salida = libre.max(libre_total).saturating_sub(RAFAGA_US).max(ahora);
@@ -107,7 +110,7 @@ impl Limitador {
         let bits = paquete.len() as u64 * 8;
         d.libre[sentido] = libre + bits * 1000 / velocidad;
         self.libre_total[sentido] = libre_total + bits * 1000 / self.total;
-        d.bytes += paquete.len() as u64;
+        d.bytes[sentido] += paquete.len() as u64;
         Decision::Enviar(salida)
     }
 }
@@ -168,7 +171,7 @@ mod tests {
         // 1 MB en ~8 s y 92 s a 128 kbps
         cerca(descargar(&mut l, 1, 100), 1_000_000 + 92 * 16_000);
         assert_eq!(l.reiniciar().0, 1);
-        assert_eq!(l.consumo(), (0, 0));
+        assert_eq!(l.consumo(), (0, 0, 0));
     }
 
     #[test]
@@ -189,6 +192,7 @@ mod tests {
         let cliente = [192, 168, 137, 5];
         let caja = [192, 168, 1, 20];
         assert_eq!(l.decidir(0, &paquete(cliente, caja, 60)), Decision::Descartar);
+        assert_eq!(l.decidir(0, &paquete(cliente, [26, 1, 2, 3], 60)), Decision::Descartar);
         assert_eq!(l.decidir(0, &paquete(caja, cliente, 60)), Decision::Descartar);
         assert_eq!(l.decidir(0, &paquete(caja, WEB, 60)), Decision::Ajeno);
         assert_eq!(l.decidir(0, &paquete(cliente, WEB, 60)), Decision::Enviar(0));

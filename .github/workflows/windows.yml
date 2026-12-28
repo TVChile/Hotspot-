@@ -1,0 +1,60 @@
+name: Compilar y probar en Windows
+on:
+  push:
+    paths: [src/**, vendor/**, Cargo.*, build.rs, .github/workflows/windows.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ElPaso
+          path: target/release/elpaso.exe
+      - name: Instalar
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\elpaso.exe --instalar -Wait -PassThru
+          "codigo: $($p.ExitCode)"
+          Start-Sleep 8
+          $d = "$env:ProgramFiles\ElPaso"
+          Get-ChildItem $d | Format-Table Name, Length
+          schtasks /Query /TN ElPaso /V /FO LIST
+          netsh advfirewall firewall show rule name="ElPaso - proteger este PC"
+          Get-Content $d\registro.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Limitador con trafico real
+        shell: pwsh
+        run: |
+          $d = "$env:ProgramFiles\ElPaso"
+          schtasks /End /TN ElPaso; schtasks /Change /TN ElPaso /DISABLE
+          docker network create -d nat --subnet 192.168.137.0/24 --gateway 192.168.137.1 elpaso
+          $img = "mcr.microsoft.com/windows/nanoserver:ltsc2022"
+          docker pull -q $img
+          $url = "https://speed.cloudflare.com/__down?bytes=3000000"
+          $fmt = "%{http_code} %{size_download} bytes a %{speed_download} B/s\n"
+          "SIN limitador"
+          docker run --rm --network elpaso --dns 8.8.8.8 $img curl.exe -s -o NUL -m 40 -w $fmt $url
+          $p = Start-Process "$d\ElPaso.exe" --solo-limitador -PassThru
+          Start-Sleep 4
+          "CON limitador (esperado: unos 125000 B/s)"
+          docker run --rm --network elpaso --dns 8.8.8.8 $img curl.exe -s -o NUL -m 50 -w $fmt $url
+          $p.Refresh()
+          "memoria privada: $([int]($p.PrivateMemorySize64/1KB)) KB, CPU: $($p.TotalProcessorTime.TotalMilliseconds) ms"
+          "PC (no debe frenarse):"
+          curl.exe -s -o NUL -w $fmt $url
+          $p.WaitForExit()
+          Get-Content $d\registro.txt
+      - name: Desinstalar
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\elpaso.exe --desinstalar -Wait -PassThru
+          "codigo: $($p.ExitCode)"
+          Get-ChildItem "$env:ProgramFiles\ElPaso" -ErrorAction SilentlyContinue
+          schtasks /Query /TN ElPaso
+          exit $p.ExitCode

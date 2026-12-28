@@ -2,11 +2,11 @@
 
 pub const PLANTILLA: &str = r#"# Ajustes de El Paso. Guarda el archivo y se aplican solos en unos segundos.
 
-# Nombre de la red Wi-Fi
-nombre = El Paso
+# Nombre de la red Wi-Fi (maximo 32 letras). Lleva la clave a la vista para los clientes.
+nombre = El Paso clave 12345678
 
 # Clave de la red (minimo 8 letras o numeros; Windows no permite redes sin clave)
-clave = elpaso123
+clave = 12345678
 
 # Velocidad maxima de cada dispositivo, en kbps (1000 = 1 Mbps)
 velocidad_por_dispositivo = 1000
@@ -39,8 +39,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            nombre: "El Paso".into(),
-            clave: "elpaso123".into(),
+            nombre: "El Paso clave 12345678".into(),
+            clave: "12345678".into(),
             kbps_dispositivo: 1000,
             kbps_total: 4000,
             megas: 100,
@@ -121,7 +121,7 @@ mod tests {
             "\u{feff}nombre = Caf\u{e9}\r\nclave=corta\r\nexpulsar_cada_horas = 24\r\nvelocidad_total = 0\r\n",
         );
         assert_eq!(c.nombre, "Caf\u{e9}");
-        assert_eq!(c.clave, "elpaso123");
+        assert_eq!(c.clave, "12345678");
         assert_eq!(c.horas, 24);
         assert_eq!(c.kbps_total, 4000);
         assert_eq!(avisos.len(), 2);
