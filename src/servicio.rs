@@ -122,7 +122,7 @@ pub fn ejecutar() {
     }
 }
 
-/// Diagnostico: 90 s de router en una interfaz cualquiera, sin Wi-Fi. Lo usa la prueba automatica.
+/// Diagnostico: 2 minutos de router en una interfaz cualquiera, sin Wi-Fi. Lo usa la prueba automatica.
 pub fn probar(interfaz: Option<String>) {
     let interfaz = interfaz.and_then(|i| i.parse().ok()).expect("falta el indice de la interfaz");
     let (config, _) = leer_config();
@@ -132,8 +132,10 @@ pub fn probar(interfaz: Option<String>) {
             let salida = red::salida_a_internet();
             m.internet(salida);
             anotar(format!("Router de prueba en {interfaz}, Internet por {salida:?}"));
-            sleep(Duration::from_secs(90));
-            anotar(format!("Consumo visto: {:?}", m.limitador(|l| l.consumo())));
+            for _ in 0..12 {
+                sleep(Duration::from_secs(10));
+                anotar(format!("Consumo: {:?}; separados, descartados y fallos: {:?}", m.limitador(|l| l.consumo()), m.cuentas()));
+            }
         }
         Err(e) => anotar(format!("No se pudo iniciar el router: {e}")),
     }

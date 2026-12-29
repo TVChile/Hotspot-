@@ -49,7 +49,7 @@ jobs:
           $p = Start-Process "$d\ElPaso.exe" "--probar $if" -PassThru
           Start-Sleep 5
           "CON el programa (esperado: unos 125000 B/s):"
-          [string]$r = Bajar 4000000 45; $r
+          $r = 1..4 | ForEach-Object { [string](Bajar 2000000 30) }; $r
           "Puerto del PC con el programa (debe ser 0):"; docker exec celular curl.exe -s -m 3 -o NUL -w "conexion %{time_connect}\n" http://192.168.137.1:8099
           $p.Refresh()
           "memoria privada: $([int]($p.PrivateMemorySize64/1KB)) KB, CPU: $($p.TotalProcessorTime.TotalMilliseconds) ms"
@@ -57,8 +57,8 @@ jobs:
           Stop-Process $p; Start-Sleep 1
           "Programa cerrado (no debe haber Internet):"; Bajar 1000 8
           Get-Content $d\registro.txt
-          $v = [double](($r -split " ")[4])
-          if ($r -notlike "200 4000000*" -or $v -gt 150000) { "FALLO: velocidad $v"; exit 1 }
+          $mal = $r | Where-Object { $v = [double]($_ -split " ")[4]; $_ -notlike "200 2000000*" -or $v -gt 170000 -or $v -lt 75000 }
+          if ($r.Count -ne 4 -or $mal) { "FALLO: $mal"; exit 1 }
           exit 0
       - name: DHCP
         shell: pwsh

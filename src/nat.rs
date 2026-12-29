@@ -119,6 +119,35 @@ impl Nat {
     }
 }
 
+/// Tamano maximo de paquete en Ethernet y Wi-Fi.
+pub const MTU: usize = 1500;
+
+/// Las tarjetas de red juntan varios segmentos TCP en un paquete enorme que no cabe al
+/// reenviarlo: los vuelve a separar. None si no hace falta o no es TCP.
+pub fn separar(p: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let t = transporte(p).filter(|_| p.len() > MTU && p[9] == TCP)?;
+    let datos = t + (p[t + 12] >> 4) as usize * 4;
+    if datos < t + 20 || datos >= MTU || datos > p.len() {
+        return None;
+    }
+    let id = u16::from_be_bytes([p[4], p[5]]);
+    let seq = u32::from_be_bytes(p[t + 4..t + 8].try_into().unwrap());
+    let paso = MTU - datos;
+    let total = (p.len() - datos).div_ceil(paso);
+    let trozos = p[datos..].chunks(paso).enumerate().map(|(i, trozo)| {
+        let mut q = [&p[..datos], trozo].concat();
+        let largo = q.len() as u16;
+        q[2..4].copy_from_slice(&largo.to_be_bytes());
+        q[4..6].copy_from_slice(&id.wrapping_add(i as u16).to_be_bytes());
+        q[t + 4..t + 8].copy_from_slice(&seq.wrapping_add((i * paso) as u32).to_be_bytes());
+        if i + 1 < total {
+            q[t + 13] &= !0b1001; // FIN y PSH solo en el ultimo
+        }
+        q
+    });
+    Some(trozos.collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +215,20 @@ mod tests {
         p[9] = 1;
         assert!(!n.salida(&mut p, PC, 0));
         assert!(!n.salida(&mut p[..19], PC, 0));
+    }
+
+    #[test]
+    fn separa_paquetes_enormes() {
+        let mut p = tcp(WEB, 443, CLIENTE, 5, 0b11001);
+        p[32] = 5 << 4;
+        p[24..28].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(separar(&p).is_none());
+        p.extend((0..3000u32).map(|i| i as u8));
+        let trozos = separar(&p).unwrap();
+        assert_eq!(trozos.iter().map(Vec::len).collect::<Vec<_>>(), [1500, 1500, 120]);
+        assert_eq!(trozos.iter().flat_map(|q| q[40..].to_vec()).collect::<Vec<_>>(), p[40..]);
+        assert_eq!(trozos[1][24..28], 1459u32.to_be_bytes());
+        assert_eq!(trozos.iter().map(|q| q[33]).collect::<Vec<_>>(), [16, 16, 0b11001]);
+        assert_eq!(trozos[2][2..4], 120u16.to_be_bytes());
     }
 }

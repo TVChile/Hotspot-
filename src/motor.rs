@@ -5,14 +5,17 @@
 use crate::{
     dhcp::Dhcp,
     limitador::{Decision, Limitador, RED},
-    nat::{Nat, PUERTO_MAX, PUERTO_MIN},
+    nat::{separar, Nat, PUERTO_MAX, PUERTO_MIN},
 };
 use std::{
     cmp::Reverse,
     collections::BinaryHeap,
     ffi::{c_void, CString},
     path::Path,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc, Condvar, Mutex,
+    },
     time::{Duration, Instant},
 };
 use windows::{
@@ -71,6 +74,8 @@ struct Interno {
     cola: Mutex<Cola>,
     aviso: Condvar,
     inicio: Instant,
+    /// Paquetes agrupados que hubo que separar, descartados por velocidad y fallos al enviar.
+    cuentas: [AtomicU64; 3],
 }
 
 impl Interno {
@@ -84,7 +89,9 @@ impl Interno {
         unsafe {
             (self.sumas)(paquete.as_mut_ptr().cast(), paquete.len() as u32, &mut dir, 0);
             // Un fallo aqui equivale a un paquete perdido; TCP lo repite.
-            (self.send)(self.manija, paquete.as_ptr().cast(), paquete.len() as u32, std::ptr::null_mut(), &dir);
+            if (self.send)(self.manija, paquete.as_ptr().cast(), paquete.len() as u32, std::ptr::null_mut(), &dir) == 0 {
+                self.cuentas[2].fetch_add(1, Relaxed);
+            }
         }
     }
 
@@ -139,10 +146,18 @@ impl Interno {
         if !t.nat.entrada(p, ahora) {
             return false;
         }
-        let decision = t.limitador.decidir(ahora, p);
-        drop(t);
-        if let Decision::Enviar(salida) = decision {
-            self.programar(p, self.clientes, salida, ahora);
+        let mut uno = |p: &mut [u8]| match t.limitador.decidir(ahora, p) {
+            Decision::Enviar(salida) => self.programar(p, self.clientes, salida, ahora),
+            _ => {
+                self.cuentas[1].fetch_add(1, Relaxed);
+            }
+        };
+        match separar(p) {
+            Some(trozos) => {
+                self.cuentas[0].fetch_add(1, Relaxed);
+                trozos.into_iter().for_each(|mut q| uno(&mut q));
+            }
+            None => uno(p),
         }
         true
     }
@@ -220,6 +235,7 @@ impl Motor {
                 cola: Mutex::default(),
                 aviso: Condvar::new(),
                 inicio: Instant::now(),
+                cuentas: Default::default(),
             };
             (Arc::new(interno), reenvio)
         };
@@ -232,6 +248,11 @@ impl Motor {
 
     pub fn clientes(&self) -> u32 {
         self.0.clientes
+    }
+
+    /// (separados, descartados por velocidad, fallos al enviar)
+    pub fn cuentas(&self) -> [u64; 3] {
+        std::array::from_fn(|i| self.0.cuentas[i].load(Relaxed))
     }
 
     pub fn internet(&self, salida: Option<(u32, [u8; 4])>) {
