@@ -1,22 +1,13 @@
-//! Red hospedada de Windows (la misma de `netsh wlan start hostednetwork`) y
-//! Conexion compartida a Internet para darle salida.
+//! Red hospedada de Windows (la misma de `netsh wlan start hostednetwork`) y consultas
+//! sobre las interfaces del PC.
 
+use crate::dhcp::PUERTA;
 use std::ffi::c_void;
 use windows::{
-    core::{Error, Interface, Result, GUID, HRESULT},
+    core::{Error, Result, GUID, HRESULT},
     Win32::{
         Foundation::{E_FAIL, HANDLE},
-        NetworkManagement::{
-            IpHelper::{ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToGuid, GetBestInterface},
-            Ndis::NET_LUID_LH,
-            WiFi::*,
-            WindowsFirewall::*,
-        },
-        System::{
-            Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL},
-            Ole::IEnumVARIANT,
-            Variant::VARIANT,
-        },
+        NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH, WiFi::*},
     },
 };
 
@@ -35,6 +26,18 @@ pub struct Estado {
     pub activa: bool,
     pub conectados: u32,
     adaptador: GUID,
+}
+
+impl Estado {
+    /// Indice de la interfaz virtual donde estan los clientes.
+    pub fn interfaz(&self) -> Result<u32> {
+        let (mut luid, mut indice) = (NET_LUID_LH::default(), 0);
+        unsafe {
+            comprobar(ConvertInterfaceGuidToLuid(&self.adaptador, &mut luid).0)?;
+            comprobar(ConvertInterfaceLuidToIndex(&luid, &mut indice).0)?;
+        }
+        Ok(indice)
+    }
 }
 
 impl Red {
@@ -98,67 +101,47 @@ impl Red {
     }
 }
 
-/// Adaptador por el que el PC sale a Internet, o None si no hay salida.
-pub fn salida_a_internet() -> Option<GUID> {
-    let (mut indice, mut luid, mut guid) = (0, NET_LUID_LH::default(), GUID::zeroed());
+fn direcciones() -> Vec<(u32, [u8; 4])> {
+    let mut tam = 0;
     unsafe {
-        if GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut indice) != 0 {
-            return None;
+        GetIpAddrTable(None, &mut tam, false);
+        let mut buf = vec![0u32; tam as usize / 4 + 64];
+        tam = buf.len() as u32 * 4;
+        let tabla = buf.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
+        if GetIpAddrTable(Some(tabla), &mut tam, false) != 0 {
+            return Vec::new();
         }
-        comprobar(ConvertInterfaceIndexToLuid(indice, &mut luid).0).ok()?;
-        comprobar(ConvertInterfaceLuidToGuid(&luid, &mut guid).0).ok()?;
-    }
-    Some(guid)
-}
-
-fn conexiones() -> Result<Vec<(GUID, INetSharingConfiguration)>> {
-    let mut lista = Vec::new();
-    unsafe {
-        let gestor: INetSharingManager = CoCreateInstance(&NetSharingManager, None, CLSCTX_ALL)?;
-        let todas: IEnumVARIANT = gestor.EnumEveryConnection()?._NewEnum()?.cast()?;
-        loop {
-            let mut v = [VARIANT::default()];
-            let mut n = 0;
-            if todas.Next(&mut v, &mut n).is_err() || n == 0 {
-                return Ok(lista);
-            }
-            let desconocido = windows::core::IUnknown::try_from(&v[0])?;
-            let conexion: INetConnection = desconocido.cast()?;
-            let Ok(p) = conexion.GetProperties() else { continue };
-            let guid = (*p).guidId;
-            CoTaskMemFree(Some((*p).pszwName.0 as *const c_void));
-            CoTaskMemFree(Some((*p).pszwDeviceName.0 as *const c_void));
-            CoTaskMemFree(Some(p as *const c_void));
-            lista.push((guid, gestor.get_INetSharingConfigurationForINetConnection(&conexion)?));
-        }
+        let filas = std::slice::from_raw_parts((&raw const (*tabla).table).cast::<MIB_IPADDRROW_XP>(), (*tabla).dwNumEntries as usize);
+        filas.iter().map(|f| (f.dwIndex, f.dwAddr.to_ne_bytes())).collect()
     }
 }
 
-pub fn dejar_de_compartir() -> Result<()> {
-    for (_, c) in conexiones()? {
-        unsafe {
-            if c.SharingEnabled()?.as_bool() {
-                c.DisableSharing()?;
-            }
-        }
+/// Interfaz y direccion con que el PC sale a Internet, o None si no hay salida.
+pub fn salida_a_internet() -> Option<(u32, [u8; 4])> {
+    let mut indice = 0;
+    if unsafe { GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut indice) } != 0 {
+        return None;
     }
-    Ok(())
+    direcciones().into_iter().find(|(i, ip)| *i == indice && *ip != [0; 4])
 }
 
-/// Da salida a Internet a la red. Se rehace siempre desde cero porque Windows deja
-/// la conexion compartida a medias tras un reinicio.
-pub fn compartir(internet: GUID, estado: &Estado) -> Result<()> {
-    dejar_de_compartir()?;
-    let todas = conexiones()?;
-    let buscar = |g: GUID, que: &str| {
-        todas
-            .iter()
-            .find(|(guid, _)| *guid == g)
-            .map(|(_, c)| c)
-            .ok_or_else(|| Error::new(E_FAIL, format!("no aparece el adaptador {que}")))
-    };
-    unsafe {
-        buscar(internet, "de Internet")?.EnableSharing(ICSSHARINGTYPE_PUBLIC)?;
-        buscar(estado.adaptador, "de la red hospedada")?.EnableSharing(ICSSHARINGTYPE_PRIVATE)
+/// Pone 192.168.137.1 en la interfaz de los clientes y hace que Windows acepte sus paquetes.
+pub fn preparar(interfaz: u32) -> Result<()> {
+    let lista = || direcciones().contains(&(interfaz, PUERTA));
+    let [a, b, c, d] = PUERTA;
+    if !lista() {
+        netsh(&format!("interface ipv4 set address name={interfaz} source=static address={a}.{b}.{c}.{d} mask=255.255.255.0 store=active"));
     }
+    netsh(&format!("interface ipv4 set interface {interfaz} forwarding=enabled store=active"));
+    for _ in 0..20 {
+        if lista() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(Error::new(E_FAIL, "el adaptador de la red no tomo su direccion"))
+}
+
+fn netsh(argumentos: &str) {
+    let _ = crate::instalador::sistema("netsh.exe").args(argumentos.split(' ')).output();
 }

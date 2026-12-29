@@ -12,13 +12,9 @@ windows = { version = "0.101", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
-    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Storage_FileSystem",
-    "Win32_System_Com",
     "Win32_System_LibraryLoader",
-    "Win32_System_Ole",
     "Win32_System_SystemInformation",
-    "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_WindowsAndMessaging",
 ] }

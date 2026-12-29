@@ -1,6 +1,6 @@
 //! Instalacion, desinstalacion y la ventana que aparece al abrir el .exe.
 
-use crate::{config::PLANTILLA, limitador::RED, red, registro::carpeta};
+use crate::{config::PLANTILLA, red, registro::carpeta};
 use std::{
     fs, io,
     os::windows::process::CommandExt,
@@ -13,7 +13,6 @@ use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
         Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT},
-        System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
         UI::{
             Controls::*,
             WindowsAndMessaging::IDCANCEL,
@@ -22,14 +21,13 @@ use windows::{
 };
 
 const TAREA: &str = "ElPaso";
-const REGLA: &str = "ElPaso - proteger este PC";
 const SIN_VENTANA: u32 = 0x0800_0000;
 
 static DLL: &[u8] = include_bytes!("../vendor/windivert/WinDivert.dll");
 static SYS: &[u8] = include_bytes!("../vendor/windivert/WinDivert64.sys");
 static LICENCIA: &[u8] = include_bytes!("../vendor/windivert/LICENSE");
 
-fn sistema(programa: &str) -> Command {
+pub fn sistema(programa: &str) -> Command {
     let raiz = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let mut c = Command::new(PathBuf::from(raiz).join("System32").join(programa));
     c.creation_flags(SIN_VENTANA);
@@ -94,10 +92,6 @@ fn tarea() -> String {
     )
 }
 
-fn borrar_reglas() {
-    let _ = correr(sistema("netsh.exe").args(["advfirewall", "firewall", "delete", "rule", &format!("name={REGLA}")]));
-}
-
 pub fn instalar() -> io::Result<()> {
     detener();
     fs::create_dir_all(carpeta())?;
@@ -108,17 +102,6 @@ pub fn instalar() -> io::Result<()> {
     let config = carpeta().join("config.ini");
     if !config.exists() {
         fs::write(&config, PLANTILLA.replace('\n', "\r\n"))?;
-    }
-
-    // Los clientes no pueden entrar a este PC: solo DNS y DHCP, que necesitan para navegar.
-    borrar_reglas();
-    let clientes = format!("remoteip={}.{}.{}.0/24", RED[0], RED[1], RED[2]);
-    for (protocolo, puertos) in [("TCP", "0-52,54-65535"), ("UDP", "0-52,54-66,68-65535")] {
-        correr(sistema("netsh.exe").args([
-            "advfirewall", "firewall", "add", "rule",
-            &format!("name={REGLA}"), "dir=in", "action=block",
-            &format!("protocol={protocolo}"), &format!("localport={puertos}"), &clientes,
-        ]))?;
     }
 
     let archivo = carpeta().join("tarea.xml");
@@ -134,12 +117,9 @@ pub fn desinstalar() -> io::Result<()> {
     // Se quita la tarea antes que nada para que no lo vuelva a arrancar.
     detener();
     correr(sistema("schtasks.exe").args(["/Delete", "/F", "/TN", TAREA]))?;
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if let Ok(r) = red::Red::abrir() {
         r.apagar();
     }
-    let _ = red::dejar_de_compartir();
-    borrar_reglas();
     for f in ["ElPaso.exe", "WinDivert.dll", "WinDivert64.sys", "WinDivert-LICENSE.txt", "config.ini", "registro.txt", "registro-anterior.txt", ""] {
         let ruta = carpeta().join(f);
         let r = if f.is_empty() { fs::remove_dir(&ruta) } else { fs::remove_file(&ruta) };

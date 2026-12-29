@@ -1,7 +1,7 @@
 name: Compilar y probar en Windows
 on:
   push:
-    paths: [src/**, vendor/**, Cargo.*, build.rs, pruebas/**, .github/workflows/windows.yml]
+    paths: [src/**, vendor/**, Cargo.*, build.rs, .github/workflows/windows.yml]
 permissions:
   contents: read
 jobs:
@@ -25,18 +25,55 @@ jobs:
           $d = "$env:ProgramFiles\ElPaso"
           Get-ChildItem $d | Format-Table Name, Length
           schtasks /Query /TN ElPaso /V /FO LIST
-          netsh advfirewall firewall show rule name="ElPaso - proteger este PC"
           Get-Content $d\registro.txt
           if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Montar cliente tras la conexion compartida
+      - name: Router con un cliente real (contenedor sin otra salida a Internet)
         shell: pwsh
         run: |
+          $d = "$env:ProgramFiles\ElPaso"
           schtasks /End /TN ElPaso; schtasks /Change /TN ElPaso /DISABLE
-          docker pull -q mcr.microsoft.com/windows/nanoserver:ltsc2022
-          ./pruebas/ics.ps1
-      - name: Capas
+          $img = "mcr.microsoft.com/windows/nanoserver:ltsc2022"
+          docker pull -q $img
+          docker network create -d internal --subnet 192.168.137.0/24 --gateway 192.168.137.1 cliente
+          Start-Sleep 3
+          docker run -d --name c --network cliente --dns 8.8.8.8 $img ping -t 127.0.0.1
+          Start-Sleep 5
+          $url = "https://speed.cloudflare.com/__down?bytes="
+          $fmt = "%{http_code} %{size_download} bytes a %{speed_download} B/s\n"
+          function Bajar($n, $t) { docker exec c curl.exe -s -o NUL -m $t -w $fmt "$url$n" }
+          "SIN el programa (no debe haber Internet):"; Bajar 1000 8
+          $if = (Get-NetIPAddress -IPAddress 192.168.137.1).InterfaceIndex
+          $escucha = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 8099); $escucha.Start()
+          netsh advfirewall set allprofiles state off
+          "Puerto del PC antes:"; docker exec c curl.exe -s -m 3 -o NUL -w "conexion %{time_connect}\n" http://192.168.137.1:8099
+          $p = Start-Process "$d\ElPaso.exe" "--probar $if" -PassThru
+          Start-Sleep 5
+          "CON el programa (esperado: unos 125000 B/s):"
+          $r = Bajar 4000000 45; $r
+          "Puerto del PC con el programa (debe ser 0):"; docker exec c curl.exe -s -m 3 -o NUL -w "conexion %{time_connect}\n" http://192.168.137.1:8099
+          $p.Refresh()
+          "memoria privada: $([int]($p.PrivateMemorySize64/1KB)) KB, CPU: $($p.TotalProcessorTime.TotalMilliseconds) ms"
+          "El PC (no debe frenarse):"; curl.exe -s -o NUL -w $fmt "${url}4000000"
+          Stop-Process $p; Start-Sleep 1
+          "Programa cerrado (no debe haber Internet):"; Bajar 1000 8
+          Get-Content $d\registro.txt
+          $v = [double](($r -split " ")[4])
+          if ($r -notlike "200 4000000*" -or $v -gt 150000) { "FALLO: velocidad $v"; exit 1 }
+          exit 0
+      - name: DHCP
         shell: pwsh
-        run: ./pruebas/mirar.ps1
+        run: |
+          New-VMSwitch -Name dhcp -SwitchType Internal | Out-Null
+          Add-VMNetworkAdapter -ManagementOS -SwitchName dhcp -Name pc2
+          Start-Sleep 4
+          docker rm -f c; docker network rm cliente
+          $if = (Get-NetAdapter "vEthernet (dhcp)").ifIndex
+          $p = Start-Process "$env:ProgramFiles\ElPaso\ElPaso.exe" "--probar $if" -PassThru
+          Start-Sleep 5
+          ipconfig /renew "vEthernet (pc2)"
+          Get-NetIPConfiguration -InterfaceAlias "vEthernet (pc2)" | Format-List IPv4Address, IPv4DefaultGateway, DNSServer
+          Stop-Process $p
+          exit 0
       - name: Desinstalar
         shell: pwsh
         run: |
