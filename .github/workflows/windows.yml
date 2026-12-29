@@ -6,10 +6,6 @@ permissions:
   contents: read
 jobs:
   windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2, 3, 4]
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -18,7 +14,7 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: ElPaso${{ matrix.n }}
+          name: ElPaso
           path: target/release/elpaso.exe
       - name: Instalar
         shell: pwsh
@@ -37,7 +33,7 @@ jobs:
           $d = "$env:ProgramFiles\ElPaso"
           schtasks /End /TN ElPaso; schtasks /Change /TN ElPaso /DISABLE
           $img = "mcr.microsoft.com/windows/nanoserver:ltsc2022"
-          docker pull -q $img
+          Start-Service docker; docker pull -q $img
           docker network create -d internal --subnet 192.168.137.0/24 --gateway 192.168.137.1 cliente
           Start-Sleep 3
           docker run -d --name celular --network cliente --dns 8.8.8.8 $img ping -t 127.0.0.1
@@ -55,7 +51,6 @@ jobs:
           "CON el programa (esperado: unos 125000 B/s):"
           $r = 1..4 | ForEach-Object { [string](Bajar 2000000 30) }; $r
           "Puerto del PC con el programa (debe ser 0):"; docker exec celular curl.exe -s -m 3 -o NUL -w "conexion %{time_connect}\n" http://192.168.137.1:8099
-          "Fondo del contenedor:"; docker exec celular netstat -n
           $p.Refresh()
           "memoria privada: $([int]($p.PrivateMemorySize64/1KB)) KB, CPU: $($p.TotalProcessorTime.TotalMilliseconds) ms"
           "El PC (no debe frenarse):"; curl.exe -s -o NUL -w $fmt "${url}4000000"
