@@ -132,8 +132,8 @@ pub fn probar(interfaz: Option<String>) {
             let salida = red::salida_a_internet();
             m.internet(salida);
             anotar(format!("Router de prueba en {interfaz}, Internet por {salida:?}"));
-            for _ in 0..12 {
-                sleep(Duration::from_secs(10));
+            for _ in 0..60 {
+                sleep(Duration::from_secs(2));
                 anotar(format!("Consumo: {:?}; separados, descartados y fallos: {:?}", m.limitador(|l| l.consumo()), m.cuentas()));
             }
         }

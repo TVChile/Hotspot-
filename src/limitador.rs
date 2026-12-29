@@ -7,13 +7,18 @@ pub const RED: [u8; 3] = [192, 168, 137];
 
 /// Rafaga permitida antes de empezar a frenar.
 const RAFAGA_US: u64 = 250_000;
-/// Espera maxima en cola; lo que pase de ahi se descarta y TCP baja el ritmo solo.
-const COLA_US: u64 = 600_000;
+/// Espera maxima en cola; lo que pase de ahi se descarta.
+const COLA_US: u64 = 1_200_000;
+/// A partir de esta espera se pierde un paquete suelto cada AVISO_CADA_US. TCP lo toma como
+/// senal para frenar antes de llenar la cola, lo que causaria perdidas en masa y pausas.
+const AVISO_US: u64 = 200_000;
+const AVISO_CADA_US: u64 = 300_000;
 
 #[derive(Clone, Copy, Default)]
 struct Dispositivo {
     /// Instante teorico en que queda libre cada sentido (0 = bajada, 1 = subida).
     libre: [u64; 2],
+    proximo_aviso: [u64; 2],
     /// Consumo del turno en cada sentido.
     bytes: [u64; 2],
 }
@@ -104,6 +109,10 @@ impl Limitador {
         let libre_total = self.libre_total[sentido].max(ahora);
         let salida = libre.max(libre_total).saturating_sub(RAFAGA_US).max(ahora);
         if salida - ahora > COLA_US {
+            return Decision::Descartar;
+        }
+        if salida - ahora > AVISO_US && ahora >= d.proximo_aviso[sentido] {
+            d.proximo_aviso[sentido] = ahora + AVISO_CADA_US;
             return Decision::Descartar;
         }
         // bits / kbps = milisegundos
