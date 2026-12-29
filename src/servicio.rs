@@ -93,7 +93,7 @@ pub fn ejecutar() {
                 Ok(()) => {
                     encendida = true;
                     ultimo_error.clear();
-                    anotar(format!("Red \"{}\" encendida", config.nombre));
+                    anotar(format!("Red \"{}\" encendida | {}", config.nombre, red::describir()));
                 }
                 Err(e) => {
                     encendida = false;
@@ -108,6 +108,13 @@ pub fn ejecutar() {
         }
 
         if let Some(m) = &motor {
+            // Windows puede quitar la direccion al cambiar algo en la red: se repone.
+            if encendida {
+                if let Err(e) = red::preparar(m.clientes()) {
+                    anotar(format!("Problema con la red: {e}"));
+                    encendida = false;
+                }
+            }
             m.internet(red::salida_a_internet());
             if resumen.elapsed() >= RESUMEN {
                 resumen = Instant::now();
@@ -131,7 +138,7 @@ pub fn probar(interfaz: Option<String>) {
         Ok(m) => {
             let salida = red::salida_a_internet();
             m.internet(salida);
-            anotar(format!("Router de prueba en {interfaz}, Internet por {salida:?}"));
+            anotar(format!("Router de prueba en {interfaz}, Internet por {salida:?} | {}", red::describir()));
             for _ in 0..60 {
                 sleep(Duration::from_secs(2));
                 anotar(format!("Consumo: {:?}; separados, descartados y fallos: {:?}", m.limitador(|l| l.consumo()), m.cuentas()));

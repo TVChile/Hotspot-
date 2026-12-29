@@ -7,7 +7,12 @@ use windows::{
     core::{Error, Result, GUID, HRESULT},
     Win32::{
         Foundation::{E_FAIL, HANDLE},
-        NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH, WiFi::*},
+        NetworkManagement::{
+            IpHelper::*,
+            Ndis::{IfOperStatusUp, NET_LUID_LH},
+            WiFi::*,
+        },
+        Networking::WinSock::{IpDadStatePreferred, AF_INET},
     },
 };
 
@@ -101,18 +106,17 @@ impl Red {
     }
 }
 
+/// Direcciones IPv4 de todas las interfaces, tambien las desconectadas.
 fn direcciones() -> Vec<(u32, [u8; 4])> {
-    let mut tam = 0;
+    let mut tabla = std::ptr::null_mut();
     unsafe {
-        GetIpAddrTable(None, &mut tam, false);
-        let mut buf = vec![0u32; tam as usize / 4 + 64];
-        tam = buf.len() as u32 * 4;
-        let tabla = buf.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
-        if GetIpAddrTable(Some(tabla), &mut tam, false) != 0 {
+        if GetUnicastIpAddressTable(AF_INET, &mut tabla).0 != 0 {
             return Vec::new();
         }
-        let filas = std::slice::from_raw_parts((&raw const (*tabla).table).cast::<MIB_IPADDRROW_XP>(), (*tabla).dwNumEntries as usize);
-        filas.iter().map(|f| (f.dwIndex, f.dwAddr.to_ne_bytes())).collect()
+        let filas = std::slice::from_raw_parts((*tabla).Table.as_ptr(), (*tabla).NumEntries as usize);
+        let lista = filas.iter().map(|f| (f.InterfaceIndex, f.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes())).collect();
+        FreeMibTable(tabla.cast());
+        lista
     }
 }
 
@@ -125,23 +129,69 @@ pub fn salida_a_internet() -> Option<(u32, [u8; 4])> {
     direcciones().into_iter().find(|(i, ip)| *i == indice && *ip != [0; 4])
 }
 
-/// Pone 192.168.137.1 en la interfaz de los clientes y hace que Windows acepte sus paquetes.
-pub fn preparar(interfaz: u32) -> Result<()> {
-    let lista = || direcciones().contains(&(interfaz, PUERTA));
-    let [a, b, c, d] = PUERTA;
-    if !lista() {
-        netsh(&format!("interface ipv4 set address name={interfaz} source=static address={a}.{b}.{c}.{d} mask=255.255.255.0 store=active"));
-    }
-    netsh(&format!("interface ipv4 set interface {interfaz} forwarding=enabled store=active"));
-    for _ in 0..20 {
-        if lista() {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    Err(Error::new(E_FAIL, "el adaptador de la red no tomo su direccion"))
+/// Nombre, estado y direcciones de cada interfaz, para el registro.
+pub fn describir() -> String {
+    let mut filas: Vec<String> = direcciones()
+        .into_iter()
+        .map(|(i, [a, b, c, d])| {
+            let (nombre, conectada) = interfaz(i);
+            format!("[{i}] {nombre}: {a}.{b}.{c}.{d}{}", if conectada { "" } else { " (desconectada)" })
+        })
+        .collect();
+    filas.sort();
+    filas.join("; ")
 }
 
-fn netsh(argumentos: &str) {
-    let _ = crate::instalador::sistema("netsh.exe").args(argumentos.split(' ')).output();
+fn interfaz(indice: u32) -> (String, bool) {
+    let mut fila = MIB_IF_ROW2 { InterfaceIndex: indice, ..Default::default() };
+    if unsafe { GetIfEntry2(&mut fila) }.0 != 0 {
+        return ("?".into(), false);
+    }
+    let fin = fila.Alias.iter().position(|&c| c == 0).unwrap_or(fila.Alias.len());
+    (String::from_utf16_lossy(&fila.Alias[..fin]), fila.OperStatus == IfOperStatusUp)
+}
+
+fn puerta_en(indice: u32) -> MIB_UNICASTIPADDRESS_ROW {
+    let mut fila = MIB_UNICASTIPADDRESS_ROW::default();
+    unsafe { InitializeUnicastIpAddressEntry(&mut fila) };
+    fila.InterfaceIndex = indice;
+    fila.Address.Ipv4.sin_family = AF_INET;
+    fila.Address.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(PUERTA);
+    fila.OnLinkPrefixLength = 24;
+    fila.DadState = IpDadStatePreferred;
+    fila
+}
+
+/// Pone 192.168.137.1 en la interfaz de los clientes y hace que Windows acepte sus paquetes.
+/// Se puede repetir: si ya esta todo bien no cambia nada.
+pub fn preparar(indice: u32) -> Result<()> {
+    let paso = |que: &str, codigo: u32| {
+        comprobar(codigo).map_err(|e| Error::new(e.code(), format!("{que}: {} | {}", e.message(), describir())))
+    };
+    unsafe {
+        let mut ajustes = MIB_IPINTERFACE_ROW { Family: AF_INET, InterfaceIndex: indice, ..Default::default() };
+        paso("el adaptador Wi-Fi virtual no tiene IPv4", GetIpInterfaceEntry(&mut ajustes).0)?;
+        if ajustes.ForwardingEnabled == 0 {
+            ajustes.ForwardingEnabled = 1;
+            ajustes.DadTransmits = 0; // la direccion vale al momento, sin buscar duplicados
+            ajustes.SitePrefixLength = 0; // Windows lo exige en IPv4
+            paso("no se pudo activar el reenvio", SetIpInterfaceEntry(&mut ajustes).0)?;
+        }
+
+        for (otra, ip) in direcciones() {
+            if ip != PUERTA {
+                continue;
+            }
+            if otra == indice {
+                return Ok(());
+            }
+            // Resto de una zona Wi-Fi anterior: solo se quita si esa interfaz no esta en uso.
+            let (nombre, conectada) = interfaz(otra);
+            if conectada {
+                return Err(Error::new(E_FAIL, format!("\"{nombre}\" ya usa la direccion 192.168.137.1; apaga la zona con cobertura inalambrica o la conexion compartida | {}", describir())));
+            }
+            let _ = DeleteUnicastIpAddressEntry(&puerta_en(otra));
+        }
+        paso("no se pudo poner la direccion 192.168.137.1", CreateUnicastIpAddressEntry(&puerta_en(indice)).0)
+    }
 }

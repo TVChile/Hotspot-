@@ -27,7 +27,7 @@ static DLL: &[u8] = include_bytes!("../vendor/windivert/WinDivert.dll");
 static SYS: &[u8] = include_bytes!("../vendor/windivert/WinDivert64.sys");
 static LICENCIA: &[u8] = include_bytes!("../vendor/windivert/LICENSE");
 
-pub fn sistema(programa: &str) -> Command {
+fn sistema(programa: &str) -> Command {
     let raiz = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let mut c = Command::new(PathBuf::from(raiz).join("System32").join(programa));
     c.creation_flags(SIN_VENTANA);

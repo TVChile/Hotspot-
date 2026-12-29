@@ -73,6 +73,9 @@ jobs:
           ipconfig /renew "vEthernet (pc2)"
           Get-NetIPConfiguration -InterfaceAlias "vEthernet (pc2)" | Format-List IPv4Address, IPv4DefaultGateway, DNSServer
           Stop-Process $p
+          Get-Content "$env:ProgramFiles\ElPaso\registro.txt" | Select-Object -Last 2
+          $ip = (Get-NetIPAddress -InterfaceAlias "vEthernet (pc2)" -AddressFamily IPv4).IPAddress
+          if ($ip -notlike "192.168.137.*") { "FALLO: DHCP dio $ip"; exit 1 }
           exit 0
       - name: Desinstalar
         shell: pwsh
