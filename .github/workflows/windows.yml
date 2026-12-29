@@ -1,7 +1,7 @@
 name: Compilar y probar en Windows
 on:
   push:
-    paths: [src/**, vendor/**, Cargo.*, build.rs, .github/workflows/windows.yml]
+    paths: [.cargo/**, src/**, vendor/**, Cargo.*, build.rs, .github/workflows/windows.yml]
 permissions:
   contents: read
 jobs:
